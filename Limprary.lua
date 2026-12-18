@@ -1,6 +1,9 @@
 --[[
     Limprary - animated, themeable Roblox UI library
-    Version 1.1.0
+    Version 1.2.0
+
+    Tabs auto-fit: tab height, spacing, font and sidebar width adapt as tabs are added
+    (the emblem hides itself if there is no room). Notifications size to their text.
 
     local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Limpanakacarrot/limprary/main/Limprary.lua"))()
 
@@ -47,14 +50,19 @@
         -- :SetModel(instance)  :SetAsset(assetId)  :SetUser(userOrId)  :SetAutoRotate(bool)  :SetZoom(n)
     Tab:AddAvatarViewer({...}) -- alias of AddModelViewer, intended for User = ...
 
+    ---- Game identification
+    Tab:AddGameInfo({PlaceId = game.PlaceId, Title})   -- thumbnail, name, PlaceId, UniverseId, creator, players; copy button
+        -- :Refresh(placeId)
+
     Window:Notify({Title, Text, Duration, Image = id, Type = "Success"})
-    Window:AddSettingsTab()           -- keybind, animations, themes, unload
+    Window:AddSettingsTab()           -- keybind, animations, game info, themes, unload
 
     Window.Flags.Farm  -- read any control's value by its Flag
 
     Library.GetUserId(userOrName)
     Library.GetAvatarImage(user, "Headshot"|"Bust"|"Full", size)   -- yields, returns content string
     Library.SetImage(imageLabel, src)                               -- supports ids and https urls (executor)
+    Library.GetGameInfo(placeId)      -- yields, returns {PlaceId, UniverseId, Name, Creator, Description, Icon (url), IconAsset (id)}
 ]]
 
 local env = (typeof(getgenv) == "function" and getgenv()) or _G
@@ -64,8 +72,11 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local InsertService = game:GetService("InsertService")
+local TextService = game:GetService("TextService")
+local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
-local Library = {Name = "Limprary", Version = "1.1.0"}
+local Library = {Name = "Limprary", Version = "1.2.0"}
 local Window = {}
 Window.__index = Window
 local Tab = {}
@@ -173,6 +184,18 @@ local function snapValue(value, def)
     value = def.Min + math.floor((value - def.Min) / def.Step + 0.5) * def.Step
     value = math.clamp(value, def.Min, def.Max)
     return tonumber(string.format("%." .. def.Decimals .. "f", value))
+end
+
+-- Measures text the way a TextLabel would render it (width is the wrap width)
+local function measureText(text, size, font, width)
+    local ok, bounds = pcall(function()
+        return TextService:GetTextSize(text, size, font, Vector2.new(width or 10000, 10000))
+    end)
+    if ok and bounds then
+        return bounds
+    end
+    local perLine = math.max(1, math.floor((width or 10000) / (size * 0.55)))
+    return Vector2.new(math.min(#text * size * 0.55, width or 10000), math.ceil(#text / perLine) * (size + 2))
 end
 
 local function isPress(input)
@@ -321,6 +344,61 @@ Library.GetAvatarImage = function(user, kind, size)
     local id = getUserId(user)
     return id and getThumbnail(id, kind, size) or nil
 end
+
+----------------------------------------------------------------------
+-- Game identification (PlaceId -> name, universe, creator, thumbnail)
+----------------------------------------------------------------------
+
+local function jsonGet(url)
+    local ok, body = pcall(httpGet, url)
+    if not (ok and body) then
+        return nil
+    end
+    local ok2, data = pcall(HttpService.JSONDecode, HttpService, body)
+    return ok2 and data or nil
+end
+
+-- Yields. Returns a table; fields are nil when they could not be fetched.
+local function getGameInfo(placeId)
+    placeId = tonumber(placeId) or game.PlaceId
+    local info = {
+        PlaceId = placeId,
+        UniverseId = (placeId == game.PlaceId and game.GameId ~= 0) and game.GameId or nil,
+        Name = "Unknown game",
+        Creator = nil,
+        Description = nil,
+        Icon = nil,
+        IconAsset = nil
+    }
+
+    local ok, product = pcall(MarketplaceService.GetProductInfo, MarketplaceService, placeId)
+    if ok and type(product) == "table" then
+        info.Name = product.Name or info.Name
+        info.Description = product.Description
+        info.Creator = product.Creator and product.Creator.Name or nil
+        if tonumber(product.IconImageAssetId) and product.IconImageAssetId ~= 0 then
+            info.IconAsset = product.IconImageAssetId
+        end
+    end
+
+    if not info.UniverseId then
+        local data = jsonGet("https://apis.roblox.com/universes/v1/places/" .. placeId .. "/universe")
+        info.UniverseId = data and data.universeId or nil
+    end
+
+    if info.UniverseId then
+        local data = jsonGet("https://thumbnails.roblox.com/v1/games/icons?universeIds=" .. info.UniverseId
+            .. "&returnPolicy=PlaceHolder&size=256x256&format=Png&isCircular=false")
+        local entry = data and data.data and data.data[1]
+        if entry and entry.imageUrl and entry.imageUrl ~= "" then
+            info.Icon = entry.imageUrl
+        end
+    end
+
+    return info
+end
+
+Library.GetGameInfo = getGameInfo
 
 ----------------------------------------------------------------------
 -- Window: theme-aware building blocks
@@ -560,15 +638,19 @@ function Library:CreateWindow(opts)
         BackgroundTransparency = 1
     }, window)
 
+    self.SidebarWidth = 160
+    self.SidebarHeight = height - 44
+    self._hasProfile = opts.Profile and true or false
+
     local sidebar = create("Frame", {
-        Size = UDim2.new(0, 160, 1, 0),
+        Size = UDim2.new(0, self.SidebarWidth, 1, 0),
         BackgroundTransparency = 1
     }, body)
     self.Sidebar = sidebar
 
     local content = create("Frame", {
-        Position = UDim2.new(0, 170, 0, 0),
-        Size = UDim2.new(1, -182, 1, -12),
+        Position = UDim2.new(0, self.SidebarWidth + 10, 0, 0),
+        Size = UDim2.new(1, -(self.SidebarWidth + 22), 1, -12),
         BackgroundTransparency = 0.12,
         ClipsDescendants = true
     }, body)
@@ -576,6 +658,18 @@ function Library:CreateWindow(opts)
     self:Bind(content, {BackgroundColor3 = "Panel"})
     self:Stroke(content)
     self.Content = content
+
+    -- Tab list: holds the tab buttons, resized by Window:_layoutTabs
+    local tabHolder = create("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 2,
+        CanvasSize = UDim2.new(),
+        ScrollingDirection = Enum.ScrollingDirection.Y
+    }, sidebar)
+    self:Bind(tabHolder, {ScrollBarImageColor3 = "Accent"})
+    self.TabHolder = tabHolder
 
     -- Profile card (optional) ------------------------------------------
     if opts.Profile then
@@ -678,6 +772,7 @@ function Library:CreateWindow(opts)
         }, core)
         self:Bind(sub, {TextColor3 = "SubText"})
 
+        self._emblemFrame = emblem
         self.Emblem = {
             RingOuter = ringOuter,
             RingInner = ringInner,
@@ -888,10 +983,24 @@ end
 -- Notifications (opts.Image shows an icon, opts.Type = "Success" tints the border)
 ----------------------------------------------------------------------
 
+local NOTIFY_WIDTH = 290
+
 function Window:Notify(opts)
     opts = opts or {}
+    local titleText = tostring(opts.Title or "Notice")
+    local bodyText = tostring(opts.Text or "")
+
+    local textX = opts.Image and 60 or 14
+    local textW = NOTIFY_WIDTH - textX - 14
+
+    -- measure the wrapped text so the whole message fits
+    local titleH = math.ceil(measureText(titleText, 15, Enum.Font.GothamBold, textW).Y) + 2
+    local bodyH = bodyText ~= "" and (math.ceil(measureText(bodyText, 13, Enum.Font.Gotham, textW).Y) + 2) or 0
+    local height = 10 + titleH + (bodyH > 0 and (4 + bodyH) or 0) + 12
+    height = math.max(height, opts.Image and 62 or 44)
+
     local slot = create("Frame", {
-        Size = UDim2.new(1, 0, 0, 62),
+        Size = UDim2.new(1, 0, 0, height),
         BackgroundTransparency = 1
     }, self.NotifyHolder)
 
@@ -903,29 +1012,50 @@ function Window:Notify(opts)
     self:Bind(card, {BackgroundColor3 = "Card"})
     self:Stroke(card, opts.Type == "Success" and "Good" or (opts.Type == "Warning" and "Gold" or "Accent"))
 
-    local textX = 14
     if opts.Image then
         local icon = create("ImageLabel", {
             BackgroundTransparency = 1,
-            Position = UDim2.new(0, 10, 0, 11),
+            Position = UDim2.new(0, 10, 0, math.max(11, math.floor((height - 40) / 2))),
             Size = UDim2.fromOffset(40, 40),
             ScaleType = Enum.ScaleType.Fit
         }, card)
         round(icon, 8)
         setImage(icon, opts.Image)
-        textX = 60
     end
 
-    self:Label(card, opts.Title or "Notice", 15, UDim2.new(0, textX, 0, 8), Enum.Font.GothamBold, "Text")
-    self:Label(card, opts.Text or "", 13, UDim2.new(0, textX, 0, 32), Enum.Font.Gotham, "SubText")
+    local function wrapped(text, size, font, key, y, h)
+        local l = create("TextLabel", {
+            BackgroundTransparency = 1,
+            Text = text,
+            Font = font,
+            TextSize = size,
+            TextWrapped = true,
+            TextTruncate = Enum.TextTruncate.None,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+            Position = UDim2.new(0, textX, 0, y),
+            Size = UDim2.new(1, -(textX + 14), 0, h)
+        }, card)
+        return self:Bind(l, {TextColor3 = key})
+    end
+
+    wrapped(titleText, 15, Enum.Font.GothamBold, "Text", 10, titleH)
+    if bodyH > 0 then
+        wrapped(bodyText, 13, Enum.Font.Gotham, "SubText", 10 + titleH + 4, bodyH)
+    end
 
     tween(card, 0.35, {Position = UDim2.new(0, 0, 0, 0)}, Enum.EasingStyle.Quint)
 
-    task.delay(opts.Duration or 4, function()
+    -- longer messages stay up longer
+    local duration = opts.Duration or math.clamp(2 + (#titleText + #bodyText) / 18, 4, 12)
+    task.delay(duration, function()
         if card.Parent then
             local t = tween(card, 0.3, {Position = UDim2.new(1, 40, 0, 0)}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
             t.Completed:Connect(function()
-                slot:Destroy()
+                local shrink = tween(slot, 0.2, {Size = UDim2.new(1, 0, 0, 0)})
+                shrink.Completed:Connect(function()
+                    slot:Destroy()
+                end)
             end)
         end
     end)
@@ -970,9 +1100,10 @@ function Window:AddTab(name, opts)
     opts = opts or {}
     local index = #self.TabList + 1
 
-    local tab = setmetatable({Window = self, Name = name, _order = 0}, Tab)
+    local tab = setmetatable({Window = self, Name = name, _order = 0, _fresh = true}, Tab)
 
     local pad = opts.Icon and 40 or 12
+    tab._pad = pad
 
     local button = create("TextButton", {
         Text = name,
@@ -981,9 +1112,9 @@ function Window:AddTab(name, opts)
         TextXAlignment = Enum.TextXAlignment.Left,
         BackgroundTransparency = 1,
         AutoButtonColor = false,
-        Position = UDim2.new(0, 16, 0, 12 + (index - 1) * 50),
+        Position = UDim2.new(0, 16, 0, 12),
         Size = UDim2.new(1, -28, 0, 40)
-    }, self.Sidebar)
+    }, self.TabHolder)
     round(button, 8)
     create("UIPadding", {PaddingLeft = UDim.new(0, pad)}, button)
     self:Bind(button, {BackgroundColor3 = "Selected", TextColor3 = "SubText"})
@@ -999,6 +1130,7 @@ function Window:AddTab(name, opts)
         if opts.IconTint then
             self:Bind(icon, {ImageColor3 = "Accent"})
         end
+        tab.IconImage = icon
     end
 
     local dot = create("Frame", {
@@ -1057,11 +1189,93 @@ function Window:AddTab(name, opts)
         self:SelectTab(name)
     end)
 
+    self:_layoutTabs(true)
+
     if index == 1 then
         self:SelectTab(name)
     end
 
     return tab
+end
+
+-- Re-fits every tab button to the sidebar. Runs whenever a tab is added:
+--  * tab height, spacing and font shrink as tabs are added (and grow back to the max)
+--  * the sidebar widens for long tab names (content area follows)
+--  * the emblem hides itself if the tabs would otherwise not fit
+--  * if tabs still do not fit at the minimum size, the list scrolls
+local TAB_MIN_H, TAB_MAX_H = 28, 40
+local SIDEBAR_MIN_W, SIDEBAR_MAX_W = 160, 240
+
+function Window:_layoutTabs(animate)
+    local n = #self.TabList
+    if n == 0 then
+        return
+    end
+
+    local H = self.SidebarHeight
+    local top = 12
+    local base = self._hasProfile and 70 or 12
+    local withEmblem = self._emblemFrame and (self._hasProfile and 190 or 130) or base
+
+    local function fit(reserved)
+        local avail = H - reserved - top
+        local h = math.floor(avail / (n + 0.25 * (n - 1)))
+        return math.clamp(h, TAB_MIN_H, TAB_MAX_H), avail
+    end
+
+    local reserved = withEmblem
+    local h = fit(reserved)
+    local showEmblem = self._emblemFrame ~= nil
+    if self._emblemFrame and h <= TAB_MIN_H then
+        -- not enough room beside the emblem: drop it and reclaim the space
+        local unclamped = (H - withEmblem - top) / (n + 0.25 * (n - 1))
+        if unclamped < TAB_MIN_H then
+            reserved = base
+            h = fit(reserved)
+            showEmblem = false
+        end
+    end
+    if self._emblemFrame then
+        self._emblemFrame.Visible = showEmblem
+    end
+
+    local gap = math.clamp(math.floor(h * 0.25), 4, 10)
+    local textSize = math.clamp(math.floor(h * 0.38 + 0.5), 11, 15)
+    local holderH = H - reserved
+    local total = top + n * h + (n - 1) * gap + 8
+
+    -- sidebar width from the longest tab name
+    local needed = SIDEBAR_MIN_W
+    for _, tab in ipairs(self.TabList) do
+        local w = measureText(tab.Name, textSize, Enum.Font.GothamMedium).X
+        needed = math.max(needed, 28 + tab._pad + math.ceil(w) + 14)
+    end
+    local sidebarW = math.clamp(needed, SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+    self.SidebarWidth = sidebarW
+
+    apply(self.Sidebar, animate, 0.3, {Size = UDim2.new(0, sidebarW, 1, 0)})
+    apply(self.Content, animate, 0.3, {
+        Position = UDim2.new(0, sidebarW + 10, 0, 0),
+        Size = UDim2.new(1, -(sidebarW + 22), 1, -12)
+    })
+
+    self.TabHolder.Size = UDim2.new(1, 0, 0, holderH)
+    self.TabHolder.CanvasSize = UDim2.new(0, 0, 0, total > holderH and total or 0)
+
+    local iconSize = math.min(20, h - 8)
+    for i, tab in ipairs(self.TabList) do
+        local anim = animate and not tab._fresh
+        tab._fresh = nil
+        apply(tab.Button, anim, 0.3, {
+            Position = UDim2.new(0, 16, 0, top + (i - 1) * (h + gap)),
+            Size = UDim2.new(1, -28, 0, h),
+            TextSize = textSize
+        })
+        if tab.IconImage then
+            tab.IconImage.Size = UDim2.fromOffset(iconSize, iconSize)
+            tab.IconImage.Position = UDim2.new(0, 12 - tab._pad, 0.5, -iconSize / 2)
+        end
+    end
 end
 
 ----------------------------------------------------------------------
@@ -2543,6 +2757,94 @@ end
 Tab.AddAvatarViewer = Tab.AddModelViewer
 
 ----------------------------------------------------------------------
+-- Game info card (thumbnail, name, PlaceId, UniverseId, creator, players)
+----------------------------------------------------------------------
+
+-- opts.PlaceId defaults to the current game. Fetching yields, so it runs in a task.
+function Tab:AddGameInfo(opts)
+    opts = opts or {}
+    local win = self.Window
+    local card = self:AddCard(92)
+
+    local img = create("ImageLabel", {
+        Position = UDim2.new(0, 14, 0, 14),
+        Size = UDim2.fromOffset(64, 64),
+        BorderSizePixel = 0,
+        ScaleType = Enum.ScaleType.Crop
+    }, card)
+    round(img, 10)
+    win:Bind(img, {BackgroundColor3 = "Panel"})
+    win:Stroke(img, "Accent", 2)
+
+    local textX = 92
+    local nameLabel = win:Label(card, "Loading...", 16, UDim2.new(0, textX, 0, 8), Enum.Font.GothamBold, "Text")
+    local placeLabel = win:Label(card, "Place ID: " .. tostring(opts.PlaceId or game.PlaceId), 13, UDim2.new(0, textX, 0, 30), Enum.Font.Gotham, "SubText")
+    local universeLabel = win:Label(card, "Universe ID: ...", 12, UDim2.new(0, textX, 0, 48), Enum.Font.Gotham, "SubText")
+    local creatorLabel = win:Label(card, "", 12, UDim2.new(0, textX, 0, 65), Enum.Font.Gotham, "SubText")
+
+    local obj = {Instance = card, Info = nil, Image = img}
+
+    local clipboard = (typeof(setclipboard) == "function" and setclipboard)
+        or (typeof(toclipboard) == "function" and toclipboard)
+    if clipboard then
+        local copy = create("TextButton", {
+            Position = UDim2.new(1, -86, 0.5, -14),
+            Size = UDim2.fromOffset(72, 28),
+            Text = "Copy ID",
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            AutoButtonColor = false
+        }, card)
+        round(copy, 8)
+        win:Bind(copy, {BackgroundColor3 = "ToggleOn", TextColor3 = "Text"})
+        copy.MouseEnter:Connect(function()
+            tween(copy, 0.15, {BackgroundColor3 = win.Theme.Accent})
+        end)
+        copy.MouseLeave:Connect(function()
+            tween(copy, 0.15, {BackgroundColor3 = win.Theme.ToggleOn})
+        end)
+        copy.MouseButton1Click:Connect(function()
+            local id = obj.Info and obj.Info.PlaceId or opts.PlaceId or game.PlaceId
+            pcall(clipboard, tostring(id))
+            win:Notify({Title = "Copied", Text = "Place ID " .. tostring(id), Type = "Success", Duration = 2})
+        end)
+    end
+
+    function obj:Refresh(placeId)
+        task.spawn(function()
+            local info = getGameInfo(placeId or opts.PlaceId)
+            if not card.Parent then
+                return
+            end
+            obj.Info = info
+            nameLabel.Text = info.Name
+            placeLabel.Text = "Place ID: " .. tostring(info.PlaceId)
+            universeLabel.Text = "Universe ID: " .. (info.UniverseId and tostring(info.UniverseId) or "unknown")
+
+            local parts = {}
+            if info.Creator then
+                table.insert(parts, "by " .. info.Creator)
+            end
+            if info.PlaceId == game.PlaceId then
+                table.insert(parts, #Players:GetPlayers() .. "/" .. Players.MaxPlayers .. " players")
+            end
+            creatorLabel.Text = table.concat(parts, "  |  ")
+
+            -- asset id shows instantly; the thumbnail url replaces it when it loads
+            if info.IconAsset then
+                setImage(img, info.IconAsset)
+            end
+            if info.Icon then
+                setImage(img, info.Icon)
+            end
+        end)
+    end
+
+    obj:Refresh(opts.PlaceId)
+    return obj
+end
+
+----------------------------------------------------------------------
 -- Built-in settings tab
 ----------------------------------------------------------------------
 
@@ -2569,6 +2871,9 @@ function Window:AddSettingsTab(name)
             win:SetAnimations(on)
         end
     })
+
+    tab:AddSection("Game")
+    tab:AddGameInfo()
 
     tab:AddSection("Colors")
 
