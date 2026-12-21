@@ -217,23 +217,36 @@ local function checksum(text)
     return string.format("%08x", h)
 end
 
-local THEME_FOLDER = "Limprary/settings"
-
 local function themeFile(id)
-    return THEME_FOLDER .. "/" .. checksum(tostring(id)) .. ".json"
+    return "Limprary_Theme_" .. checksum(tostring(id)) .. ".json"
+end
+
+local function executorFunction(name)
+    local fn = env[name]
+    if typeof(fn) ~= "function" then
+        local ok, globalFn = pcall(function()
+            return _G[name]
+        end)
+        if ok then
+            fn = globalFn
+        end
+    end
+    return typeof(fn) == "function" and fn or nil
 end
 
 local function loadSavedHue(id)
-    if typeof(readfile) ~= "function" or typeof(isfile) ~= "function" then
+    local read = executorFunction("readfile")
+    local exists = executorFunction("isfile")
+    if not read then
         return nil
     end
 
     local ok, data = pcall(function()
         local path = themeFile(id)
-        if not isfile(path) then
+        if exists and not exists(path) then
             return nil
         end
-        return HttpService:JSONDecode(readfile(path))
+        return HttpService:JSONDecode(read(path))
     end)
 
     if ok and type(data) == "table" and type(data.Hue) == "number" then
@@ -243,24 +256,17 @@ local function loadSavedHue(id)
 end
 
 local function saveThemeHue(id, hue)
-    if typeof(writefile) ~= "function" then
-        return
+    local write = executorFunction("writefile")
+    if not write then
+        return false
     end
 
-    pcall(function()
-        if typeof(isfolder) == "function" and typeof(makefolder) == "function" then
-            if not isfolder("Limprary") then
-                makefolder("Limprary")
-            end
-            if not isfolder(THEME_FOLDER) then
-                makefolder(THEME_FOLDER)
-            end
-        end
-
-        writefile(themeFile(id), HttpService:JSONEncode({
+    local ok = pcall(function()
+        write(themeFile(id), HttpService:JSONEncode({
             Hue = hue == nil and -1 or hue
         }))
     end)
+    return ok
 end
 
 local function httpGet(url)
@@ -898,7 +904,14 @@ function Library:CreateWindow(opts)
     self.Unload = doUnload -- works as win:Unload() or win.Unload()
     env.__LimparyUnloaders[id] = doUnload
 
-    closeButton.MouseButton1Click:Connect(doUnload)
+    closeButton.MouseButton1Click:Connect(function()
+        self:Toggle(false)
+        self:Notify({
+            Title = "Interface hidden",
+            Text = "Press " .. self.MenuKey.Name .. " to reopen Limprary.",
+            Duration = 6
+        })
+    end)
 
     -- Dragging + slider dragging
     local dragging, dragStart, startPos = false, nil, nil
