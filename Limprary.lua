@@ -217,6 +217,52 @@ local function checksum(text)
     return string.format("%08x", h)
 end
 
+local THEME_FOLDER = "Limprary/settings"
+
+local function themeFile(id)
+    return THEME_FOLDER .. "/" .. checksum(tostring(id)) .. ".json"
+end
+
+local function loadSavedHue(id)
+    if typeof(readfile) ~= "function" or typeof(isfile) ~= "function" then
+        return nil
+    end
+
+    local ok, data = pcall(function()
+        local path = themeFile(id)
+        if not isfile(path) then
+            return nil
+        end
+        return HttpService:JSONDecode(readfile(path))
+    end)
+
+    if ok and type(data) == "table" and type(data.Hue) == "number" then
+        return data.Hue >= 0 and data.Hue <= 360 and data.Hue or nil
+    end
+    return nil
+end
+
+local function saveThemeHue(id, hue)
+    if typeof(writefile) ~= "function" then
+        return
+    end
+
+    pcall(function()
+        if typeof(isfolder) == "function" and typeof(makefolder) == "function" then
+            if not isfolder("Limprary") then
+                makefolder("Limprary")
+            end
+            if not isfolder(THEME_FOLDER) then
+                makefolder(THEME_FOLDER)
+            end
+        end
+
+        writefile(themeFile(id), HttpService:JSONEncode({
+            Hue = hue == nil and -1 or hue
+        }))
+    end)
+end
+
 local function httpGet(url)
     local fn = (typeof(request) == "function" and request)
         or (typeof(http_request) == "function" and http_request)
@@ -480,9 +526,10 @@ function Library:CreateWindow(opts)
     self.UnloadCallbacks = {}
     self.Animations = opts.Animations ~= false
     self.MenuKey = opts.MenuKey or Enum.KeyCode.R
-    self.Hue = opts.Hue
+    local savedHue = loadSavedHue(id)
+    self.Hue = opts.Hue ~= nil and opts.Hue or savedHue
     self.Theme = {}
-    for key, value in pairs(opts.Hue and buildTheme(opts.Hue) or DefaultTheme) do
+    for key, value in pairs(self.Hue and buildTheme(self.Hue) or DefaultTheme) do
         self.Theme[key] = value
     end
     self.Open = true
@@ -964,6 +1011,7 @@ end
 -- hue: 0-360 for a custom theme, nil for the default violet
 function Window:SetTheme(hue)
     self.Hue = hue
+    saveThemeHue(self.Id, hue)
     local new = hue and buildTheme(hue) or DefaultTheme
     for key, value in pairs(new) do
         self.Theme[key] = value
