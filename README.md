@@ -1,4 +1,4 @@
-<img width="783" height="499" alt="Skärmbild 2026-11-27 082659" src="https://github.com/user-attachments/assets/1a6a816f-5699-4755-bc62-067c86396e2f" />
+<img width="728" height="463" alt="image" src="https://github.com/user-attachments/assets/f14014d5-b70d-4ae7-b5e4-76e884bd5940" />
 # Limprary
 
 An animated, themeable UI library for Roblox scripts. It has toggles, sliders, dropdowns, color pickers, images, Roblox avatars, 3D model viewers and more.
