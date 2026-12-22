@@ -1,10 +1,5 @@
 --[[
     Limprary - animated, themeable Roblox UI library
-    Version 1.4.0
-
-    1.4.0 scales the whole interface to the player's screen so it never looks oversized.
-    1.3.0 is a visual redesign (dark code-editor look). Every function, option, flag and
-    callback from 1.2.0 works exactly as before, so existing scripts need no changes.
 
     Tabs auto-fit: tab height, spacing, font and sidebar width adapt as tabs are added
     (the emblem hides itself if there is no room). Notifications size to their text.
@@ -84,7 +79,7 @@ local TextService = game:GetService("TextService")
 local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
 
-local Library = {Name = "Limprary", Version = "1.4.0"}
+local Library = {Name = "Limprary", Version = "1.4.1"}
 local Window = {}
 Window.__index = Window
 local Tab = {}
@@ -878,7 +873,8 @@ function Library:CreateWindow(opts)
         }
     end
 
-    hairline(sidebar, UDim2.new(1, -1, 0, 0), UDim2.new(0, 1, 1, 0))
+    -- drawn above the tabs so the selected tab never covers it, at any scale
+    hairline(sidebar, UDim2.new(1, -1, 0, 0), UDim2.new(0, 1, 1, 0)).ZIndex = 2
 
     local content = create("Frame", {
         Position = UDim2.new(0, self.SidebarWidth, 0, 0),
@@ -891,7 +887,7 @@ function Library:CreateWindow(opts)
 
     -- Tab list: holds the tab buttons, resized by Window:_layoutTabs
     local tabHolder = create("ScrollingFrame", {
-        Size = UDim2.new(1, 0, 1, 0),
+        Size = UDim2.new(1, -1, 1, 0),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 2,
@@ -1585,7 +1581,7 @@ function Window:_layoutTabs(animate)
         Size = UDim2.new(1, -sidebarW, 1, 0)
     })
 
-    self.TabHolder.Size = UDim2.new(1, 0, 0, holderH)
+    self.TabHolder.Size = UDim2.new(1, -1, 0, holderH)
     self.TabHolder.CanvasSize = UDim2.new(0, 0, 0, total > holderH and total or 0)
 
     local iconSize = math.min(20, h - 8)
