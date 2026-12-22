@@ -1,11 +1,10 @@
-<img width="728" height="463" alt="image" src="https://github.com/user-attachments/assets/f14014d5-b70d-4ae7-b5e4-76e884bd5940" />
 # Limprary
 
 An animated, themeable UI library for Roblox, styled like a dark code editor.
 
 **Version 1.3.0**
 
-![Limprary preview](Limprary_preview.png)
+<img width="728" height="463" alt="image" src="https://github.com/user-attachments/assets/f14014d5-b70d-4ae7-b5e4-76e884bd5940" />
 
 - Toggles, sliders, dropdowns, keybinds, color pickers and more
 - Images, Roblox avatars, live player lists and 3D model viewers
