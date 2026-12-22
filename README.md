@@ -38,45 +38,6 @@ Put this at the top of your script:
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Limpanakacarrot/limprary/main/Limprary.lua"))()
 ```
 
-## Quick start
-
-```lua
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/Limpanakacarrot/limprary/main/Limprary.lua"))()
-
-local Window = Library:CreateWindow({
-    Title = "My Script",
-    Id = "MyScript",
-    MenuKey = Enum.KeyCode.R,
-    Profile = true,
-})
-
-local Main = Window:AddTab("Main")
-
-Main:AddSection("Farming")
-
-Main:AddToggle({
-    Title = "Auto Farm",
-    Description = "Farms the nearest target",
-    Default = false,
-    Flag = "Farm",
-    Callback = function(on)
-        print("Auto Farm:", on)
-    end,
-})
-
-Main:AddButton({
-    Title = "Say hello",
-    ButtonText = "Run",
-    Callback = function()
-        Window:Notify({Title = "Hello", Text = "Limprary is working.", Type = "Success"})
-    end,
-})
-
-Window:AddSettingsTab()
-```
-
-Press **R** to show or hide the window.
-
 ## Window
 
 ```lua
