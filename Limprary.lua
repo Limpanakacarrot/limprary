@@ -1,7 +1,8 @@
 --[[
     Limprary - animated, themeable Roblox UI library
-    Version 1.3.0
+    Version 1.4.0
 
+    1.4.0 scales the whole interface to the player's screen so it never looks oversized.
     1.3.0 is a visual redesign (dark code-editor look). Every function, option, flag and
     callback from 1.2.0 works exactly as before, so existing scripts need no changes.
 
@@ -17,6 +18,8 @@
         MenuKey = Enum.KeyCode.R,
         Hue = nil,                       -- nil = default midnight blue, 0-360 = custom hue
         Icon = 123456789,                -- optional header icon (asset id, rbxassetid:// or https:// url)
+        Scale = 1,                       -- optional size multiplier on top of auto-scaling (0.5-1.5)
+        AutoScale = true,                -- false = always full size, ignore the screen size
         Profile = true,                  -- optional local player card at the bottom of the sidebar
         Emblem = {Text = "-", Sub = "WINS"}, -- optional spinning emblem (nil to hide)
     })
@@ -62,6 +65,8 @@
 
     Window.Flags.Farm  -- read any control's value by its Flag
 
+    Window:SetScale(0.8)  -- 0.5-1.5, multiplies the automatic size; saved like the theme
+
     Library.GetUserId(userOrName)
     Library.GetAvatarImage(user, "Headshot"|"Bust"|"Full", size)   -- yields, returns content string
     Library.SetImage(imageLabel, src)                               -- supports ids and https urls (executor)
@@ -79,7 +84,7 @@ local TextService = game:GetService("TextService")
 local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
 
-local Library = {Name = "Limprary", Version = "1.3.0"}
+local Library = {Name = "Limprary", Version = "1.4.0"}
 local Window = {}
 Window.__index = Window
 local Tab = {}
@@ -229,6 +234,12 @@ local function measureText(text, size, font, width)
     return Vector2.new(math.min(#text * size * 0.55, width or 10000), math.ceil(#text / perLine) * (size + 2))
 end
 
+-- Text with rich text tags removed, for measuring
+local function plainText(text)
+    text = tostring(text):gsub("<br%s*/?>", "\n"):gsub("<[^<>]->", "")
+    return (text:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&apos;", "'"):gsub("&amp;", "&"))
+end
+
 local function isPress(input)
     return input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch
@@ -265,11 +276,12 @@ local function executorFunction(name)
     return typeof(fn) == "function" and fn or nil
 end
 
-local function loadSavedHue(id)
+-- Saved per window Id: {Hue = 0-360 or -1 for default, Scale = number}
+local function loadSettings(id)
     local read = executorFunction("readfile")
     local exists = executorFunction("isfile")
     if not read then
-        return nil
+        return {}
     end
 
     local ok, data = pcall(function()
@@ -279,25 +291,55 @@ local function loadSavedHue(id)
         end
         return HttpService:JSONDecode(read(path))
     end)
-
-    if ok and type(data) == "table" and type(data.Hue) == "number" then
-        return data.Hue >= 0 and data.Hue <= 360 and data.Hue or nil
-    end
-    return nil
+    return ok and type(data) == "table" and data or {}
 end
 
-local function saveThemeHue(id, hue)
+local function saveSetting(id, key, value)
     local write = executorFunction("writefile")
     if not write then
         return false
     end
 
-    local ok = pcall(function()
-        write(themeFile(id), HttpService:JSONEncode({
-            Hue = hue == nil and -1 or hue
-        }))
-    end)
-    return ok
+    local data = loadSettings(id)
+    data[key] = value
+    return (pcall(function()
+        write(themeFile(id), HttpService:JSONEncode(data))
+    end))
+end
+
+local function loadSavedHue(id)
+    local hue = loadSettings(id).Hue
+    return type(hue) == "number" and hue >= 0 and hue <= 360 and hue or nil
+end
+
+local function saveThemeHue(id, hue)
+    return saveSetting(id, "Hue", hue == nil and -1 or hue)
+end
+
+----------------------------------------------------------------------
+-- Auto-scaling
+----------------------------------------------------------------------
+
+local SCALE_MIN, SCALE_MAX = 0.5, 1.5
+
+local function clampScale(value)
+    return math.clamp(tonumber(value) or 1, SCALE_MIN, SCALE_MAX)
+end
+
+-- Scale for a window of width x height on the current screen
+local function screenScale(width, height, userScale, auto)
+    if not auto then
+        return userScale
+    end
+    local camera = workspace.CurrentCamera
+    local view = camera and camera.ViewportSize
+    if not view or view.X < 50 or view.Y < 50 then
+        return userScale
+    end
+    -- full size from about 1440p; smaller screens shrink, but text stays readable
+    local scale = math.clamp(math.min(view.X / 1700, view.Y / 1150), 0.75, 1) * userScale
+    -- and the window always fits on screen with room around it (phones)
+    return math.min(scale, view.X * 0.85 / width, view.Y * 0.85 / height)
 end
 
 local function httpGet(url)
@@ -531,6 +573,23 @@ function Window:Connect(signal, fn)
     return connection
 end
 
+-- Keeps a list's scroll area equal to its content. Roblox's AutomaticCanvasSize gets this
+-- wrong inside a scaled window, which would leave the last widgets out of reach.
+function Window:_fitCanvas(scroller, layout, padding)
+    local function sync()
+        if not scroller.Parent then
+            return
+        end
+        local content = math.ceil(layout.AbsoluteContentSize.Y / self._scale.Scale) + padding
+        if math.abs(scroller.CanvasSize.Y.Offset - content) >= 1 then
+            scroller.CanvasSize = UDim2.new(0, 0, 0, content)
+        end
+    end
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(sync)
+    table.insert(self._canvases, sync)
+    sync()
+end
+
 local function setFlag(win, opts, value)
     if opts.Flag then
         win.Flags[opts.Flag] = value
@@ -561,6 +620,7 @@ function Library:CreateWindow(opts)
     self.Connections = {}
     self.Binds = {}
     self.Hooks = {}
+    self._canvases = {}
     self.Tabs = {}
     self.TabList = {}
     self.Keybinds = {}
@@ -580,6 +640,10 @@ function Library:CreateWindow(opts)
     local width = opts.Size and opts.Size.X or 720
     local height = opts.Size and opts.Size.Y or 460
     local title = opts.Title or "Limprary"
+
+    self.AutoScale = opts.AutoScale ~= false
+    self.Scale = clampScale(loadSettings(id).Scale or opts.Scale)
+    self._fit = screenScale(width, height, self.Scale, self.AutoScale)
 
     -- ScreenGui ---------------------------------------------------------
     local parent = (typeof(gethui) == "function" and gethui()) or Players.LocalPlayer:WaitForChild("PlayerGui")
@@ -616,7 +680,7 @@ function Library:CreateWindow(opts)
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     }, window)
 
-    local windowScale = create("UIScale", {Scale = 0.85}, window)
+    local windowScale = create("UIScale", {Scale = self._fit * 0.85}, window)
     self._scale = windowScale
     local strokeGradient = create("UIGradient", {Rotation = 35}, windowStroke)
 
@@ -739,16 +803,20 @@ function Library:CreateWindow(opts)
         SortOrder = Enum.SortOrder.LayoutOrder
     }, statusRight)
 
-    local function statusItem(text, order)
+    local function setStatus(item, text, extra)
+        item.Text = text
+        item.Size = UDim2.new(0, math.ceil(measureText(text, 12, MONO).X) + 4 + (extra or 0), 1, 0)
+    end
+
+    local function statusItem(text, order, extra)
         local item = create("TextLabel", {
             BackgroundTransparency = 1,
             Text = text,
             Font = MONO,
             TextSize = 12,
-            Size = UDim2.new(0, 0, 1, 0),
-            AutomaticSize = Enum.AutomaticSize.X,
             LayoutOrder = order
         }, statusRight)
+        setStatus(item, text, extra)
         return self:Bind(item, {TextColor3 = "SubText"})
     end
 
@@ -757,7 +825,7 @@ function Library:CreateWindow(opts)
     end
     local fpsItem = statusItem("-- fps", 1)
     local keyItem = statusItem(menuHint(), 2)
-    local runningItem = statusItem("Running", 3)
+    local runningItem = statusItem("Running", 3, 14)
     create("UIPadding", {PaddingLeft = UDim.new(0, 14)}, runningItem)
     local runningDot = create("Frame", {
         Position = UDim2.new(0, -14, 0.5, -4),
@@ -961,10 +1029,31 @@ function Library:CreateWindow(opts)
         SortOrder = Enum.SortOrder.LayoutOrder
     }, notifyHolder)
     self.NotifyHolder = notifyHolder
+    local notifyScale = create("UIScale", {Scale = self._fit}, notifyHolder)
 
     ------------------------------------------------------------------
     -- Window behaviour
     ------------------------------------------------------------------
+
+    -- Re-fits the interface when the screen or the chosen scale changes
+    local function refit(animate)
+        local fit = screenScale(width, height, self.Scale, self.AutoScale)
+        if math.abs(fit - self._fit) < 0.001 then
+            return
+        end
+        self._fit = fit
+        notifyScale.Scale = fit
+        if self.Open and self.Running then
+            apply(windowScale, animate, 0.2, {Scale = fit})
+        end
+    end
+
+    -- value: 0.5-1.5, multiplies the automatic size
+    function self:SetScale(value)
+        self.Scale = clampScale(value)
+        saveSetting(self.Id, "Scale", self.Scale)
+        refit(true)
+    end
 
     function self:Toggle(show)
         if show == nil then
@@ -973,9 +1062,9 @@ function Library:CreateWindow(opts)
         self.Open = show
         if show then
             window.Visible = true
-            tween(windowScale, 0.3, {Scale = 1}, Enum.EasingStyle.Back)
+            tween(windowScale, 0.3, {Scale = self._fit}, Enum.EasingStyle.Back)
         else
-            local t = tween(windowScale, 0.15, {Scale = 0.9}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            local t = tween(windowScale, 0.15, {Scale = self._fit * 0.9}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
             t.Completed:Connect(function()
                 if not self.Open then
                     window.Visible = false
@@ -1005,7 +1094,7 @@ function Library:CreateWindow(opts)
             env.__LimparyUnloaders[id] = nil
         end
 
-        tween(windowScale, 0.15, {Scale = 0.8}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tween(windowScale, 0.15, {Scale = self._fit * 0.8}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
         task.delay(0.17, function()
             gui:Destroy()
         end)
@@ -1089,13 +1178,17 @@ function Library:CreateWindow(opts)
     local clock = 0
     local frames, elapsed = 0, 0
     self:Connect(RunService.Heartbeat, function(dt)
-        -- status bar refresh, twice a second
+        -- status bar and screen size check, twice a second
         frames += 1
         elapsed += dt
         if elapsed >= 0.5 then
-            fpsItem.Text = math.floor(frames / elapsed + 0.5) .. " fps"
-            keyItem.Text = menuHint()
+            setStatus(fpsItem, math.floor(frames / elapsed + 0.5) .. " fps")
+            setStatus(keyItem, menuHint())
             frames, elapsed = 0, 0
+            refit(false)
+            for _, sync in ipairs(self._canvases) do
+                sync()
+            end
         end
 
         if not self.Animations or not window.Visible then
@@ -1134,7 +1227,7 @@ function Library:CreateWindow(opts)
     end
     art.Visible = self.Animations
 
-    tween(windowScale, 0.45, {Scale = 1}, Enum.EasingStyle.Back)
+    tween(windowScale, 0.45, {Scale = self._fit}, Enum.EasingStyle.Back)
 
     return self
 end
@@ -1176,9 +1269,11 @@ function Window:Notify(opts)
     local textX = opts.Image and 60 or 14
     local textW = NOTIFY_WIDTH - textX - 14
 
-    -- measure the wrapped text so the whole message fits
-    local titleH = math.ceil(measureText(titleText, 15, FONT_BOLD, textW).Y) + 2
-    local bodyH = bodyText ~= "" and (math.ceil(measureText(bodyText, 13, FONT, textW).Y) + 2) or 0
+    -- measure the wrapped text so the whole message fits (with some slack,
+    -- because scaled text can wrap slightly earlier)
+    local measureW = math.floor(textW * 0.95)
+    local titleH = math.ceil(measureText(titleText, 15, FONT_BOLD, measureW).Y) + 2
+    local bodyH = bodyText ~= "" and (math.ceil(measureText(bodyText, 13, FONT, measureW).Y) + 2) or 0
     local height = 10 + titleH + (bodyH > 0 and (4 + bodyH) or 0) + 14
     height = math.max(height, opts.Image and 62 or 44)
 
@@ -1365,11 +1460,11 @@ function Window:AddTab(name, opts)
             BorderSizePixel = 0,
             ScrollBarThickness = 4,
             CanvasSize = UDim2.new(0, 0, 0, 0),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
             Visible = false
         }, self.Content)
         self:Bind(page, {ScrollBarImageColor3 = "Accent"})
-        create("UIListLayout", {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+        local pageLayout = create("UIListLayout", {Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+        self:_fitCanvas(page, pageLayout, 24)
         create("UIPadding", {
             PaddingTop = UDim.new(0, 12),
             PaddingBottom = UDim.new(0, 12),
@@ -1616,7 +1711,7 @@ function Tab:AddParagraph(opts)
     local win = self.Window
     local card = create("Frame", {
         Size = UDim2.new(1, 0, 0, 0),
-        AutomaticSize = Enum.AutomaticSize.Y
+        BorderSizePixel = 0
     }, self.Page)
     round(card, 6)
     win:Bind(card, {BackgroundColor3 = "Card"})
@@ -1639,8 +1734,7 @@ function Tab:AddParagraph(opts)
             RichText = true,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextYAlignment = Enum.TextYAlignment.Top,
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
+            Size = UDim2.new(1, 0, 0, size + 4),
             LayoutOrder = order
         }, card)
         win:Bind(l, {TextColor3 = key})
@@ -1650,6 +1744,31 @@ function Tab:AddParagraph(opts)
     local titleLabel = makeLabel(opts.Title or "", 16, FONT_BOLD, "Text", 1)
     titleLabel.Visible = opts.Title ~= nil
     local textLabel = makeLabel(opts.Text or "", 13, FONT, "SubText", 2)
+
+    -- height follows the wrapped text
+    local function fitText()
+        local scale = win._scale.Scale
+        local width = card.AbsoluteSize.X / scale - 32
+        if width < 40 then
+            width = 474
+        end
+        local function heightOf(label, size, font)
+            local measured = measureText(plainText(label.Text), size, font, math.floor(width * 0.97)).Y
+            -- TextBounds also covers rich text with custom font sizes
+            local h = math.ceil(math.max(measured, label.TextBounds.Y / scale)) + 2
+            label.Size = UDim2.new(1, 0, 0, h)
+            return h
+        end
+        local h = 22 + heightOf(textLabel, 13, FONT)
+        if titleLabel.Visible then
+            h = h + heightOf(titleLabel, 16, FONT_BOLD) + 4
+        end
+        card.Size = UDim2.new(1, 0, 0, h)
+    end
+    card:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitText)
+    titleLabel:GetPropertyChangedSignal("TextBounds"):Connect(fitText)
+    textLabel:GetPropertyChangedSignal("TextBounds"):Connect(fitText)
+    fitText()
 
     self:_place(card)
     self:_number(card, 12, cardStroke)
@@ -1663,6 +1782,7 @@ function Tab:AddParagraph(opts)
             if newText ~= nil then
                 textLabel.Text = newText
             end
+            fitText()
         end
     }
 end
@@ -2110,13 +2230,11 @@ function Tab:AddChips(opts)
             Font = FONT_MEDIUM,
             TextSize = 13,
             AutoButtonColor = false,
-            AutomaticSize = Enum.AutomaticSize.X,
-            Size = UDim2.fromOffset(0, 24),
+            Size = UDim2.fromOffset(math.ceil(measureText(text, 13, FONT_MEDIUM).X) + 28, 24),
             LayoutOrder = i
         }, row)
         round(chip, 5)
         win:Stroke(chip)
-        create("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, chip)
         chips[key] = chip
 
         chip.MouseButton1Click:Connect(function()
@@ -2299,11 +2417,11 @@ function Tab:AddDropdown(opts)
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 3,
-        CanvasSize = UDim2.new(),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y
+        CanvasSize = UDim2.new()
     }, card)
     win:Bind(list, {ScrollBarImageColor3 = "Accent"})
-    create("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    local listLayout = create("UIListLayout", {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    win:_fitCanvas(list, listLayout, 0)
 
     local function listHeight()
         return math.min(#obj.Options, opts.MaxVisible or 6) * 30
@@ -2788,11 +2906,11 @@ function Tab:AddPlayerList(opts)
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 3,
-        CanvasSize = UDim2.new(),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y
+        CanvasSize = UDim2.new()
     }, card)
     win:Bind(list, {ScrollBarImageColor3 = "Accent"})
-    create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    local listLayout = create("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    win:_fitCanvas(list, listLayout, 0)
 
     local obj = {Selected = nil, Rows = {}, Instance = card}
 
@@ -3172,6 +3290,19 @@ function Window:AddSettingsTab(name)
         Default = self.Animations,
         Callback = function(on)
             win:SetAnimations(on)
+        end
+    })
+
+    tab:AddChips({
+        Title = "Interface Size",
+        Options = {
+            {Key = 0.8, Label = "Small"},
+            {Key = 1, Label = "Auto"},
+            {Key = 1.2, Label = "Large"}
+        },
+        Default = self.Scale,
+        Callback = function(scale)
+            win:SetScale(scale)
         end
     })
 
